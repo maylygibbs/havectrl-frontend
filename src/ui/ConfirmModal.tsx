@@ -59,11 +59,11 @@ export function ConfirmModal({
             {message}
           </p>
           <div className="actions confirm-actions">
-            <button type="button" className="danger" onClick={onConfirm}>
-              {confirmLabel}
-            </button>
             <button type="button" className="ghost" onClick={onCancel}>
               {cancelLabel}
+            </button>
+            <button type="button" className="danger" onClick={onConfirm}>
+              {confirmLabel}
             </button>
           </div>
         </div>

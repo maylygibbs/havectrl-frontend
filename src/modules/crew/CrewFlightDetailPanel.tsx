@@ -2,23 +2,27 @@ import { Locale, t } from '../../i18n/catalog';
 import { cellText } from '../../ui/table';
 import type { RosterAssignment } from './crew-schedule-roster';
 import { flightCodeFromNotes, formatTimeLt, routeFromAssignment } from './crew-schedule-roster';
-import { crewInitials } from './crew-utils';
+import { PersonAvatar } from '../../ui/PersonAvatar';
 
 type Props = {
   locale: Locale;
   assignment: RosterAssignment | null;
+  otherSelected?: boolean;
   crewOnFlight: RosterAssignment[];
   onEdit: () => void;
   onClear: () => void;
 };
 
-export function CrewFlightDetailPanel({ locale, assignment, crewOnFlight, onEdit, onClear }: Props) {
+export function CrewFlightDetailPanel({ locale, assignment, otherSelected = false, crewOnFlight, onEdit, onClear }: Props) {
   const copy = t(locale);
 
   if (!assignment) {
     return (
       <aside className="crew-flight-detail panel-light" aria-label={copy.crew.selectedFlight}>
-        <p className="status crew-flight-detail-empty">{copy.crew.selectFlightCell}</p>
+        <h3>{copy.crew.selectedFlight}</h3>
+        <p className="status crew-flight-detail-empty">
+          {otherSelected ? copy.crew.flightDetailNotFlight : copy.crew.selectFlightCell}
+        </p>
       </aside>
     );
   }
@@ -91,9 +95,7 @@ export function CrewFlightDetailPanel({ locale, assignment, crewOnFlight, onEdit
         <ul className="crew-flight-crew-list">
           {crewOnFlight.map((member) => (
             <li key={`${member.worker_id}-${member.id}`}>
-              <span className="crew-avatar" aria-hidden="true">
-                {crewInitials(String(member.full_name ?? '?'))}
-              </span>
+              <PersonAvatar name={String(member.full_name ?? '')} />
               <div>
                 <strong>{cellText(member.full_name)}</strong>
                 <span className="crew-directory-meta">{cellText(member.position ?? member.activity)}</span>

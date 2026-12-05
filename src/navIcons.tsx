@@ -77,6 +77,14 @@ export function NavIcon({ id }: Props) {
           <path d="M5 5h5v14H5zM14 5h5v14h-5z" />
         </svg>
       );
+    case 'training':
+      return (
+        <svg {...common}>
+          <path d="M3 9 12 4l9 5-9 5-9-5Z" />
+          <path d="M7 11.5v4.2c0 .6 2.2 2.3 5 2.3s5-1.7 5-2.3v-4.2" />
+          <path d="M21 9v6" />
+        </svg>
+      );
     case 'settings':
       return (
         <svg {...common}>

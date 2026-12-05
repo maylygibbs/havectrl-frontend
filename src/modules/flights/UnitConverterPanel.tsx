@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Locale, t } from '../../i18n/catalog';
-import { MAGNITUDES, Magnitude, UNITS, convertUnit } from './unit-convert';
+import { CopyIcon, SwapIcon, TrashIcon } from './flight-icons';
+import { FUEL_TYPES, MAGNITUDES, Magnitude, UNITS, convertUnit } from './unit-convert';
 
 const STORAGE_KEY = 'havectrl:unit-converter';
 
@@ -14,6 +15,7 @@ export function UnitConverterPanel({ locale }: { locale: Locale }) {
   const [raw, setRaw] = useState('01:30');
   const [notice, setNotice] = useState('');
   const [history, setHistory] = useState<Entry[]>([]);
+  const [fuel, setFuel] = useState(FUEL_TYPES[0]?.id ?? '');
 
   useEffect(() => {
     try {
@@ -25,15 +27,18 @@ export function UnitConverterPanel({ locale }: { locale: Locale }) {
   }, []);
 
   const units = UNITS[magnitude];
-  const result = convertUnit(magnitude, raw, from, to);
+  const result = convertUnit(magnitude, raw, from, to, fuel);
   const labels: Record<Magnitude, string> = {
+    time: copy.time,
     length: copy.length,
     speed: copy.speed,
+    verticalSpeed: copy.verticalSpeed,
     mass: copy.mass,
     volume: copy.volume,
     temperature: copy.temperature,
     pressure: copy.pressure,
-    time: copy.time,
+    fuel: copy.fuel,
+    flow: copy.flow,
   };
 
   function chooseMagnitude(next: Magnitude) {
@@ -56,7 +61,7 @@ export function UnitConverterPanel({ locale }: { locale: Locale }) {
 
   async function copyResult() {
     if (!result.ok) return;
-    const text = `${result.text} ${result.unit}`;
+    const text = `${result.estimated ? '≈ ' : ''}${result.text} ${result.unit}`;
     try {
       await navigator.clipboard.writeText(text);
       setNotice(copy.copied);
@@ -81,41 +86,23 @@ export function UnitConverterPanel({ locale }: { locale: Locale }) {
         ))}
       </div>
       {magnitude === 'time' ? <p className="status">{copy.timeHint}</p> : null}
-      <label htmlFor="convert-value">{copy.value}</label>
-      <input
-        id="convert-value"
-        value={raw}
-        inputMode={from === 'HH:MM' ? 'text' : 'decimal'}
-        onChange={(event) => {
-          setRaw(event.target.value);
-          setNotice('');
-        }}
-      />
-      <label htmlFor="convert-from">{copy.from}</label>
-      <select id="convert-from" value={from} onChange={(event) => setFrom(event.target.value)}>
-        {units.map((unit) => (
-          <option key={unit} value={unit}>
-            {unit}
-          </option>
-        ))}
-      </select>
-      <label htmlFor="convert-to">{copy.to}</label>
-      <select id="convert-to" value={to} onChange={(event) => setTo(event.target.value)}>
-        {units.map((unit) => (
-          <option key={unit} value={unit}>
-            {unit}
-          </option>
-        ))}
-      </select>
-      <p>
-        {copy.result}: <strong>{result.ok ? `${result.text} ${result.unit}` : '—'}</strong>
-      </p>
-      {!result.ok && (result.reason === 'invalid' || result.reason === 'range') ? (
-        <p className="error">{copy.invalidValue}</p>
-      ) : null}
-      <div className="actions">
+      <div className="converter-values">
+        <label htmlFor="convert-value">
+          {copy.value} · {from}
+          <input
+            id="convert-value"
+            value={raw}
+            inputMode={from === 'HH:MM' ? 'text' : 'decimal'}
+            onChange={(event) => {
+              setRaw(event.target.value);
+              setNotice('');
+            }}
+          />
+        </label>
         <button
           type="button"
+          className="ghost settings-icon-button"
+          aria-label={copy.swap}
           onClick={() => {
             if (!result.ok) return;
             const previous = from;
@@ -125,34 +112,155 @@ export function UnitConverterPanel({ locale }: { locale: Locale }) {
             setNotice('');
           }}
         >
-          {copy.swap}
+          <SwapIcon />
+          <span className="users-tip">{copy.swap}</span>
         </button>
-        <button type="button" onClick={copyResult} disabled={!result.ok}>
+        <label htmlFor="convert-result">
+          {copy.result} · {to}
+          <input id="convert-result" readOnly value={result.ok ? result.text : ''} placeholder="—" />
+        </label>
+      </div>
+      <div className="converter-units">
+        <label htmlFor="convert-from">
+          {copy.from}
+          <select id="convert-from" value={from} onChange={(event) => setFrom(event.target.value)}>
+            {units.map((unit) => (
+              <option key={unit} value={unit}>
+                {unit}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label htmlFor="convert-to">
+          {copy.to}
+          <select id="convert-to" value={to} onChange={(event) => setTo(event.target.value)}>
+            {units.map((unit) => (
+              <option key={unit} value={unit}>
+                {unit}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {magnitude === 'fuel' ? (
+        <label htmlFor="convert-fuel">
+          {copy.fuelType}
+          <select id="convert-fuel" value={fuel} onChange={(event) => setFuel(event.target.value)}>
+            {FUEL_TYPES.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.id}
+              </option>
+            ))}
+          </select>
+          <small className="status">{copy.fuelHint}</small>
+        </label>
+      ) : null}
+      {result.ok && result.estimated ? <p className="status">{copy.estimated}</p> : null}
+      {!result.ok && result.reason === 'unit' && magnitude === 'flow' ? <p className="error">{copy.incompatible}</p> : null}
+      {!result.ok && (result.reason === 'invalid' || result.reason === 'range') ? (
+        <p className="error">{copy.invalidValue}</p>
+      ) : null}
+      <div className="actions">
+        <button type="button" className="btn-with-icon" onClick={copyResult} disabled={!result.ok}>
+          <CopyIcon />
           {copy.copyResult}
         </button>
         <button
           type="button"
-          className="ghost"
+          className="ghost settings-icon-button"
+          aria-label={copy.clear}
           onClick={() => {
             setRaw('');
             setNotice('');
           }}
         >
-          {copy.clear}
+          <TrashIcon />
+          <span className="users-tip">{copy.clear}</span>
         </button>
       </div>
       {notice ? <p className="status">{notice}</p> : null}
       <h3>{copy.history}</h3>
-      {history.length === 0 ? <p className="status">{copy.emptyHistory}</p> : null}
+      {history.length === 0 ? <p className="status module-note">{copy.emptyHistory}</p> : null}
       {history.length > 0 ? (
-        <ul>
-          {history.map((entry, index) => (
-            <li key={`${index}-${entry.origin}-${entry.result}`}>
-              {entry.origin} → {entry.result}
-            </li>
-          ))}
-        </ul>
+        <>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{copy.from}</th>
+                  <th>{copy.result}</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {history.map((entry, index) => (
+                  <tr key={`${index}-${entry.origin}-${entry.result}`}>
+                    <td>{entry.origin}</td>
+                    <td>{entry.result}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="ghost settings-icon-button"
+                        aria-label={`${copy.copyResult} ${entry.result}`}
+                        onClick={() => {
+                          void navigator.clipboard.writeText(entry.result).then(
+                            () => setNotice(copy.copied),
+                            () => setNotice(copy.copyFailed),
+                          );
+                        }}
+                      >
+                        <CopyIcon />
+                        <span className="users-tip">{copy.copyResult}</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button
+            type="button"
+            className="ghost btn-with-icon"
+            onClick={() => {
+              setHistory([]);
+              try {
+                sessionStorage.removeItem(STORAGE_KEY);
+              } catch {
+                /* the list is already empty */
+              }
+            }}
+          >
+            <TrashIcon />
+            {copy.clearHistory}
+          </button>
+        </>
       ) : null}
+      <h3>{copy.frequent}</h3>
+      <div className="table-wrap">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>{copy.conversion}</th>
+              <th>{copy.result}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[
+              ['1 NM', '1.852 km'],
+              ['1 kt', '1.852 km/h'],
+              ['0 °C', '32 °F'],
+              ['1 US gal', '3.785411784 L'],
+              ['1 Imperial gal', '4.54609 L'],
+              ['1 lb', '0.45359237 kg'],
+            ].map(([origin, converted]) => (
+              <tr key={origin}>
+                <td>{origin}</td>
+                <td>{converted}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

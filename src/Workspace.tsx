@@ -1,17 +1,33 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { api, downloadAuthorized, fetchStoredFileBlob, Branding, SessionUser, uploadFile } from './api';
+import {
+  api,
+  apiItems,
+  Branding,
+  capabilitiesOf,
+  downloadAuthorized,
+  fetchStoredFileBlob,
+  SessionCapabilities,
+  SessionUser,
+  sessionProfiles,
+  uploadFile,
+} from './api';
 import { Locale, t } from './i18n/catalog';
-import { HomeData, HomePage } from './HomePage';
-import { AircraftDocumentForm, AircraftForm, AircraftPage } from './modules/AircraftPage';
+import { LocaleFlagMenu } from './LoginScreen';
+import { HomePage } from './HomePage';
+import { AircraftPage } from './modules/AircraftPage';
 import { CommunicationPage } from './modules/CommunicationPage';
 import { type AssignmentSave, CrewDocumentForm, CrewPage, type WorkerFocus, WorkerForm } from './modules/CrewPage';
-import { dayKeyLocal, shiftAssignmentToDay } from './modules/crew/crew-schedule-roster';
+import { standbyShifts, type DutyOverlap, type FlightTeamBody, type StandbySlotPreview } from './modules/crew/crew-duty';
+import { dayKeyLocal, operationalDayKey, shiftAssignmentToDay } from './modules/crew/crew-schedule-roster';
+import { documentCategoryLabel } from './modules/crew/CrewDataPanel';
+import { defaultCrewDocumentTitle, parseCrewEndorsements } from './modules/crew/crew-utils';
 import { FlightForm, FlightsPage } from './modules/FlightsPage';
 import { LibraryPage } from './modules/LibraryPage';
 import { MaintenancePage } from './modules/MaintenancePage';
 import { OperationsPage } from './modules/OperationsPage';
-import { SettingsPage } from './modules/SettingsPage';
+import { PresentationPrefs, SettingsPage } from './modules/SettingsPage';
 import { SmsPage } from './modules/SmsPage';
+import { TrainingPage } from './modules/TrainingPage';
 import { NavIcon } from './navIcons';
 import { FilePreviewModal } from './ui/FilePreviewModal';
 import { useConfirm } from './ui/useConfirm';
@@ -27,6 +43,7 @@ type ModuleId =
   | 'sms'
   | 'communication'
   | 'library'
+  | 'training'
   | 'settings';
 
 const MAIN_NAV: ModuleId[] = [
@@ -39,23 +56,8 @@ const MAIN_NAV: ModuleId[] = [
   'sms',
   'communication',
   'library',
+  'training',
 ];
-
-const emptyDocument = (): AircraftDocumentForm => ({
-  title: '',
-  status: 'valid',
-  expiresOn: '',
-});
-
-const emptyAircraft = (): AircraftForm => ({
-  registration: '',
-  model: '',
-  serialNumber: '',
-  base: '',
-  technicalStatus: 'unknown',
-  airframeHours: '',
-  airframeCycles: '',
-});
 
 const emptyFlight = (): FlightForm => ({
   code: '',
@@ -63,11 +65,11 @@ const emptyFlight = (): FlightForm => ({
   flightDate: '',
   origin: '',
   destination: '',
-  eobt: '0800',
+  eobt: '',
   status: 'planned',
 });
 
-const emptyCrewDocument = (category = 'other'): CrewDocumentForm => ({
+const emptyCrewDocument = (category = 'identity'): CrewDocumentForm => ({
   category,
   title: '',
   documentNumber: '',
@@ -76,6 +78,12 @@ const emptyCrewDocument = (category = 'other'): CrewDocumentForm => ({
   effectiveOn: '',
   privateNote: '',
   status: 'current',
+  country: '',
+  authority: '',
+  classification: '',
+  noExpiryReason: '',
+  endorsements: category === 'license' ? [{ model: '', dutyRole: '' }] : [],
+  replacesId: '',
 });
 
 const emptyWorker = (): WorkerForm => ({
@@ -89,15 +97,18 @@ const emptyWorker = (): WorkerForm => ({
   licenseNumber: '',
   licenseExpires: '',
   medicalExpires: '',
+  uniformShirt: '',
+  uniformPants: '',
+  uniformShoes: '',
 });
 
 type Props = {
   token: string;
   user: SessionUser;
   modules: string[];
+  capabilities?: SessionCapabilities;
   tenant: { slug: string; name: string; database?: string };
   branding: Branding | null;
-  hostname: string | null;
   locale: Locale;
   onLocaleChange: (locale: Locale) => void;
   onLogout: () => void;
@@ -107,9 +118,9 @@ export function Workspace({
   token,
   user,
   modules,
+  capabilities,
   tenant,
   branding,
-  hostname,
   locale,
   onLocaleChange,
   onLogout,
@@ -120,16 +131,22 @@ export function Workspace({
   const canSettings = modules.includes('settings');
   const [view, setView] = useState<ModuleId>('home');
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
-  const [extra, setExtra] = useState<Record<string, unknown>[]>([]);
-  const [more, setMore] = useState<Record<string, unknown>[]>([]);
   const [log, setLog] = useState<Record<string, unknown>[]>([]);
-  const [home, setHome] = useState<HomeData | null>(null);
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
-  const [error, setError] = useState('');
+  const [error, setErrorState] = useState('');
   const [loading, setLoading] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const accountRef = useRef<HTMLDivElement>(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNoticeState] = useState('');
+  function setError(message: string) {
+    if (message) setNoticeState('');
+    setErrorState(message);
+  }
+  function setNotice(message: string) {
+    if (message) setErrorState('');
+    setNoticeState(message);
+  }
+  const [listEpoch, setListEpoch] = useState(0);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<WorkerForm>(emptyWorker);
   const [showForm, setShowForm] = useState(false);
@@ -140,12 +157,6 @@ export function Workspace({
   >([]);
   const [companySettings, setCompanySettings] = useState<Record<string, unknown> | null>(null);
   const [settingsProfiles, setSettingsProfiles] = useState<Record<string, unknown>[]>([]);
-  const [documentForm, setDocumentForm] = useState<AircraftDocumentForm>(emptyDocument);
-  const [aircraftForm, setAircraftForm] = useState<AircraftForm>(emptyAircraft);
-  const [showAircraftForm, setShowAircraftForm] = useState(false);
-  const [editingAircraftId, setEditingAircraftId] = useState<string | null>(null);
-  const [showDocumentForm, setShowDocumentForm] = useState(false);
-  const [editingDocumentId, setEditingDocumentId] = useState<string | null>(null);
   const [fileRows, setFileRows] = useState<Record<string, unknown>[]>([]);
   const [crewDocumentForm, setCrewDocumentForm] = useState<CrewDocumentForm>(emptyCrewDocument());
   const [showCrewDocumentForm, setShowCrewDocumentForm] = useState(false);
@@ -155,12 +166,24 @@ export function Workspace({
   const [aircraftOptions, setAircraftOptions] = useState<Record<string, unknown>[]>([]);
   const [crewOptions, setCrewOptions] = useState<{ id: string; full_name: string }[]>([]);
   const [filePreview, setFilePreview] = useState<{ id: string; name: string; mime: string } | null>(null);
-  const canReadSms = user.profile === 'admin' || user.profile === 'jefe_sms';
+  const [presentation, setPresentation] = useState<PresentationPrefs>({ zone: 'UTC', dateFormat: 'DMY', clock: '24' });
+  const [userReturn, setUserReturn] = useState<ModuleId | null>(null);
+  const [userEditEmail, setUserEditEmail] = useState<string | null>(null);
+  const [createdPersonId, setCreatedPersonId] = useState<string | null>(null);
+  const pendingPersonId = useRef<string | null>(null);
+  const pendingNotice = useRef<string | null>(null);
+  const roles = sessionProfiles(user);
+  const caps = capabilitiesOf(user, capabilities);
+  const canReadSms = caps.smsFile;
+  const canWriteTraining = caps.trainingWrite;
+  const canWriteAircraft = caps.aircraftWrite;
+  const flightsAccess = caps.flights;
+  const canPublishRoster = caps.rosterPublish;
 
-  const clock = useMemo(() => formatClock(new Date(), locale), [locale, home]);
+  const clock = useMemo(() => formatClock(new Date(), locale, presentation), [locale, presentation]);
 
   useEffect(() => {
-    const allowed = [...visibleMain, ...(canSettings ? (['settings'] as ModuleId[]) : [])];
+    const allowed = [...visibleMain, 'settings' as ModuleId];
     if (allowed.some((id) => id === view)) return;
     setView(allowed[0] ?? 'home');
   }, [modules, view, visibleMain, canSettings]);
@@ -184,14 +207,17 @@ export function Workspace({
   useEffect(() => {
     let stop = false;
     setError('');
-    setNotice('');
+    if (pendingNotice.current) {
+      setNotice(pendingNotice.current);
+      pendingNotice.current = null;
+    } else {
+      setNotice('');
+    }
     setDetail(null);
     setShowForm(false);
     setEditingId(null);
     setForm(emptyWorker());
     setRows([]);
-    setExtra([]);
-    setMore([]);
     setLog([]);
     setScheduleRows([]);
     setFileRows([]);
@@ -200,94 +226,85 @@ export function Workspace({
     async function load() {
       try {
         if (view === 'home') {
-          const data = await api<HomeData>('/home', token);
-          if (stop) return;
-          setHome(data);
           return;
         }
-        setHome(null);
         if (view === 'operations') {
-          const [services, expenses, payments, flights] = await Promise.all([
-            api<Record<string, unknown>[]>('/operations/services', token),
-            api<Record<string, unknown>[]>('/operations/expenses', token),
-            api<Record<string, unknown>[]>('/operations/payments', token),
-            api<Record<string, unknown>[]>('/flights', token),
-          ]);
+          const flights = await apiItems('/flights', token);
           if (stop) return;
-          setRows(services);
-          setExtra(expenses);
-          setMore(payments);
           setLog(flights);
           return;
         }
         if (view === 'crew') {
           const [crew, assignments, flights] = await Promise.all([
-            api<Record<string, unknown>[]>('/crew', token),
+            apiItems('/crew', token),
             api<Record<string, unknown>[]>('/crew/assignments', token),
-            api<{ code: string; origin: string; destination: string; registration: string }[]>(
-              '/crew/assignable-flights',
-              token,
-            ),
+            canPublishRoster
+              ? api<{ code: string; origin: string; destination: string; registration: string }[]>(
+                  '/crew/assignable-flights',
+                  token,
+                )
+              : Promise.resolve([]),
           ]);
           if (stop) return;
           setRows(crew);
           setScheduleRows(assignments);
           setAssignableFlights(flights);
+          const createdId = pendingPersonId.current;
+          pendingPersonId.current = null;
+          const firstId = crew[0] ? String(crew[0].id ?? '') : '';
+          const idToOpen = createdId || firstId;
+          if (!idToOpen) return;
+          try {
+            const opened = await api<Record<string, unknown>>(`/crew/${idToOpen}`, token);
+            if (stop) return;
+            setDetail(opened);
+            setFileRows(Array.isArray(opened.files) ? (opened.files as Record<string, unknown>[]) : []);
+          } catch (err) {
+            if (createdId && firstId && createdId !== firstId) {
+              const opened = await api<Record<string, unknown>>(`/crew/${firstId}`, token);
+              if (stop) return;
+              setDetail(opened);
+              setFileRows(Array.isArray(opened.files) ? (opened.files as Record<string, unknown>[]) : []);
+            } else if (!stop) {
+              throw err;
+            }
+          }
           return;
         }
         if (view === 'settings') {
-          const [users, company, profiles] = await Promise.all([
-            api<Record<string, unknown>[]>('/settings/users', token),
+          const prefs = await api<Record<string, unknown>>('/settings/preferences', token);
+          if (stop) return;
+          setPresentation({
+            zone: String(prefs.presentation_zone ?? 'UTC'),
+            dateFormat: String(prefs.presentation_date ?? 'DMY'),
+            clock: String(prefs.presentation_clock ?? '24'),
+          });
+          if (!canSettings) return;
+          const [company, profiles] = await Promise.all([
             api<Record<string, unknown> | null>('/settings/company', token),
             api<Record<string, unknown>[]>('/settings/profiles', token),
           ]);
           if (stop) return;
-          setRows(users);
           setCompanySettings(company);
           setSettingsProfiles(profiles);
           return;
         }
         if (view === 'maintenance') {
-          const [inspections, discrepancies, orders, reviews, fleet] = await Promise.all([
-            api<Record<string, unknown>[]>('/maintenance/inspections', token),
-            api<Record<string, unknown>[]>('/maintenance/discrepancies', token),
-            api<Record<string, unknown>[]>('/maintenance/work-orders', token),
-            api<Record<string, unknown>[]>('/maintenance/log-review', token),
-            api<Record<string, unknown>[]>('/aircraft', token),
-          ]);
+          const fleet = await apiItems('/aircraft', token);
           if (stop) return;
-          setRows(inspections);
-          setExtra(discrepancies);
-          setMore(orders);
-          setLog(reviews);
           setAircraftOptions(fleet);
           return;
         }
-        if (view === 'library') {
-          const [docs, marks] = await Promise.all([
-            api<Record<string, unknown>[]>('/library/documents', token),
-            api<Record<string, unknown>[]>('/library/bookmarks', token),
-          ]);
-          if (stop) return;
-          setRows(docs);
-          setExtra(marks);
-          setFileRows([]);
+        if (view === 'library' || view === 'sms' || view === 'communication' || view === 'training') {
           return;
         }
-        const path =
-          view === 'sms'
-            ? '/sms/reports'
-            : view === 'communication'
-              ? '/communication/meetings'
-              : `/${view}`;
-        const data = await api<Record<string, unknown>[]>(path, token);
+        const data = await apiItems(`/${view}`, token);
         if (stop) return;
         setRows(data);
-        setExtra([]);
         if (view === 'flights') {
           try {
-            const crew = await api<{ id: string; full_name: string }[]>('/crew', token);
-            if (!stop) setCrewOptions(crew);
+            const crew = await apiItems('/crew', token);
+            if (!stop) setCrewOptions(crew as { id: string; full_name: string }[]);
           } catch {
             if (!stop) setCrewOptions([]);
           }
@@ -295,24 +312,160 @@ export function Workspace({
       } catch (err) {
         if (!stop) setError(err instanceof Error ? err.message : 'Request failed');
       } finally {
-        if (!stop) setLoading(false);
+        if (!stop) {
+          setLoading(false);
+          setListEpoch((n) => n + 1);
+        }
       }
     }
     void load();
     return () => {
       stop = true;
     };
-  }, [view, token]);
+  }, [view, token, canSettings, canPublishRoster]);
+
+  function beginAddUser(from: ModuleId) {
+    setShowForm(false);
+    setEditingId(null);
+    setError('');
+    setNotice('');
+    setUserEditEmail(null);
+    setUserReturn(from);
+    setView('settings');
+  }
+
+  function beginEditUser(from: ModuleId, personId: string, email: string) {
+    setShowForm(false);
+    setEditingId(null);
+    setError('');
+    setNotice('');
+    pendingPersonId.current = personId;
+    setCreatedPersonId(personId);
+    setUserEditEmail(email);
+    setUserReturn(from);
+    setView('settings');
+  }
+
+  function cancelUserCreate() {
+    const origin = userReturn;
+    setUserReturn(null);
+    setUserEditEmail(null);
+    setError('');
+    if (origin) setView(origin);
+  }
 
   async function reloadSettings() {
-    const [users, company, profiles] = await Promise.all([
-      api<Record<string, unknown>[]>('/settings/users', token),
+    const [company, profiles] = await Promise.all([
       api<Record<string, unknown> | null>('/settings/company', token),
       api<Record<string, unknown>[]>('/settings/profiles', token),
     ]);
-    setRows(users);
     setCompanySettings(company);
     setSettingsProfiles(profiles);
+    setListEpoch((n) => n + 1);
+  }
+
+  async function savePresentation(body: PresentationPrefs): Promise<boolean> {
+    setError('');
+    setNotice('');
+    try {
+      const saved = await api<Record<string, unknown>>('/settings/preferences', token, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      });
+      setPresentation({
+        zone: String(saved.presentation_zone ?? body.zone),
+        dateFormat: String(saved.presentation_date ?? body.dateFormat),
+        clock: String(saved.presentation_clock ?? body.clock),
+      });
+      setNotice(copy.saved);
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed');
+      return false;
+    }
+  }
+
+  async function createUser(body: {
+    name: string;
+    email: string;
+    password: string;
+    profiles: string[];
+    listings: ('crew' | 'training')[];
+    active: boolean;
+  }): Promise<boolean> {
+    setError('');
+    setNotice('');
+    try {
+      const saved = await api<{ id: string; workerId?: string }>('/settings/users', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: body.name,
+          email: body.email,
+          password: body.password,
+          profiles: body.profiles,
+          listings: body.listings,
+        }),
+      });
+      const origin = userReturn;
+      if (origin) {
+        pendingNotice.current = copy.settingsForm.userCreated;
+        if (origin === 'crew' && saved?.workerId) {
+          pendingPersonId.current = saved.workerId;
+          setCreatedPersonId(saved.workerId);
+        }
+        setUserReturn(null);
+        setUserEditEmail(null);
+        setView(origin);
+        return true;
+      }
+      setNotice(copy.settingsForm.userCreated);
+      await reloadSettings();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed');
+      return false;
+    }
+  }
+
+  async function updateUser(
+    email: string,
+    body: {
+      name: string;
+      email: string;
+      password: string;
+      profiles: string[];
+      listings: ('crew' | 'training')[];
+      active: boolean;
+    },
+  ): Promise<boolean> {
+    setError('');
+    setNotice('');
+    try {
+      await api(`/settings/users/${encodeURIComponent(email)}`, token, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: body.name,
+          profiles: body.profiles,
+          active: body.active,
+          password: body.password,
+          listings: body.listings,
+        }),
+      });
+      const origin = userReturn;
+      if (origin) {
+        pendingNotice.current = copy.settingsForm.userUpdated;
+        setUserReturn(null);
+        setUserEditEmail(null);
+        setView(origin);
+        return true;
+      }
+      setNotice(copy.settingsForm.userUpdated);
+      await reloadSettings();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed');
+      return false;
+    }
   }
 
   async function saveCompany(body: {
@@ -320,6 +473,11 @@ export function Workspace({
     tagline: string;
     primaryColor: string;
     accentColor: string;
+    legalName: string;
+    taxId: string;
+    address: string;
+    contactEmail: string;
+    contactPhone: string;
   }): Promise<boolean> {
     setError('');
     setNotice('');
@@ -337,95 +495,6 @@ export function Workspace({
     }
   }
 
-  async function saveUserProfile(email: string, profile: string): Promise<boolean> {
-    setError('');
-    setNotice('');
-    try {
-      await api(`/settings/users/${encodeURIComponent(email)}/profile`, token, {
-        method: 'PATCH',
-        body: JSON.stringify({ profile }),
-      });
-      setNotice(copy.saved);
-      await reloadSettings();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-      return false;
-    }
-  }
-
-  function startEditAircraft(row: Record<string, unknown>) {
-    setEditingAircraftId(String(row.id));
-    setAircraftForm({
-      registration: String(row.registration ?? ''),
-      model: String(row.model ?? ''),
-      serialNumber: String(row.serial_number ?? ''),
-      base: String(row.base ?? ''),
-      technicalStatus: String(row.technical_status ?? 'unknown'),
-      airframeHours: row.airframe_hours == null ? '' : String(row.airframe_hours),
-      airframeCycles: row.airframe_cycles == null ? '' : String(row.airframe_cycles),
-    });
-    setShowAircraftForm(true);
-  }
-
-  async function submitAircraft(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const hours = aircraftForm.airframeHours.trim();
-    const cycles = aircraftForm.airframeCycles.trim();
-    const body = {
-      registration: aircraftForm.registration,
-      model: aircraftForm.model,
-      serialNumber: aircraftForm.serialNumber,
-      base: aircraftForm.base,
-      technicalStatus: aircraftForm.technicalStatus,
-      airframeHours: hours === '' ? null : Number(hours),
-      airframeCycles: cycles === '' ? null : Number(cycles),
-    };
-    setError('');
-    setNotice('');
-    try {
-      const saved = editingAircraftId
-        ? await api<{ id: string }>(`/aircraft/${editingAircraftId}`, token, { method: 'PUT', body: JSON.stringify(body) })
-        : await api<{ id: string }>('/aircraft', token, { method: 'POST', body: JSON.stringify(body) });
-      setNotice(editingAircraftId ? copy.saved : copy.created);
-      setShowAircraftForm(false);
-      setEditingAircraftId(null);
-      setAircraftForm(emptyAircraft());
-      setRows(await api<Record<string, unknown>[]>('/aircraft', token));
-      if (saved?.id) await openDetail(saved.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-    }
-  }
-
-  async function submitAircraftDocument(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!detail?.id) return;
-    const docId = editingDocumentId;
-    const body = {
-      title: documentForm.title,
-      status: documentForm.status,
-      expiresOn: documentForm.expiresOn || null,
-    };
-    setError('');
-    setNotice('');
-    try {
-      if (docId) {
-        await api(`/aircraft/documents/${docId}`, token, { method: 'PUT', body: JSON.stringify(body) });
-        setNotice(copy.saved);
-      } else {
-        await api(`/aircraft/${detail.id}/documents`, token, { method: 'POST', body: JSON.stringify(body) });
-        setNotice(copy.created);
-      }
-      setShowDocumentForm(false);
-      setEditingDocumentId(null);
-      setDocumentForm(emptyDocument());
-      await openDetail(String(detail.id));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-    }
-  }
-
   async function askSoftDelete(message: string) {
     return confirm({
       title: copy.confirmTitle,
@@ -435,56 +504,96 @@ export function Workspace({
     });
   }
 
-  async function deleteAircraftDocument(id: string) {
-    if (!(await askSoftDelete(copy.confirmSoftDeleteDocument))) return;
+  async function submitCrewDocument(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     if (!detail?.id) return;
+    const docId = editingCrewDocumentId;
+    const categoryLabel = documentCategoryLabel(copy, crewDocumentForm.category);
+    const title =
+      crewDocumentForm.title.trim() ||
+      defaultCrewDocumentTitle(categoryLabel, crewDocumentForm.documentNumber);
+    const endorsements = crewDocumentForm.endorsements
+      .filter((row) => row.model.trim() && row.dutyRole.trim())
+      .map((row, index) => ({
+        id: row.id || `row-${index + 1}`,
+        model: row.model.trim().toUpperCase(),
+        dutyRole: row.dutyRole.trim(),
+      }));
+    const body = {
+      category: crewDocumentForm.category,
+      title,
+      documentNumber: crewDocumentForm.documentNumber || null,
+      issuer: crewDocumentForm.authority || crewDocumentForm.issuer || null,
+      expiresOn: crewDocumentForm.expiresOn || null,
+      effectiveOn: crewDocumentForm.effectiveOn || null,
+      privateNote: crewDocumentForm.privateNote || null,
+      status: crewDocumentForm.status || 'current',
+      country: crewDocumentForm.country || null,
+      authority: crewDocumentForm.authority || null,
+      classification: crewDocumentForm.classification || null,
+      noExpiryReason: crewDocumentForm.expiresOn ? null : crewDocumentForm.noExpiryReason.trim() || undefined,
+      replacesId: crewDocumentForm.replacesId || null,
+      endorsements,
+    };
     setError('');
+    setNotice('');
+    const fileInput = event.currentTarget.elements.namedItem('credentialPdf');
+    const file = fileInput instanceof HTMLInputElement ? fileInput.files?.[0] ?? null : null;
+    if (file && !isCredentialPdf(file)) {
+      setError(copy.crew.pdfOnly);
+      return;
+    }
+    if (file && file.size > 15 * 1024 * 1024) {
+      setError(copy.crew.pdfTooLarge);
+      return;
+    }
     try {
-      await api(`/aircraft/documents/${id}`, token, { method: 'DELETE' });
-      setNotice(copy.deleted);
+      const saved = docId
+        ? await api<{ id: string }>(`/crew/documents/${docId}`, token, { method: 'PUT', body: JSON.stringify(body) })
+        : await api<{ id: string }>(`/crew/${detail.id}/documents`, token, { method: 'POST', body: JSON.stringify(body) });
+      const savedId = String(saved.id || docId);
+      let fileFailed = false;
+      if (file) {
+        try {
+          await uploadCredentialPdf(String(detail.id), savedId, file);
+        } catch {
+          fileFailed = true;
+        }
+      }
+      setShowCrewDocumentForm(false);
+      setEditingCrewDocumentId(null);
+      setCrewDocumentForm(emptyCrewDocument());
       await openDetail(String(detail.id));
+      if (fileFailed) setError(copy.crew.pdfSavedWithoutFile);
+      else setNotice(docId ? copy.saved : copy.created);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
     }
   }
 
-  function startEditDocument(row: Record<string, unknown>) {
-    setEditingDocumentId(String(row.id));
-    setDocumentForm({
-      title: String(row.title ?? ''),
-      status: String(row.status ?? 'current'),
-      expiresOn: String(row.expiry_date ?? '').slice(0, 10),
-    });
-    setShowDocumentForm(true);
+  function isCredentialPdf(file: File) {
+    return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
   }
 
-  async function submitCrewDocument(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function uploadCredentialPdf(workerId: string, documentId: string, file: File) {
+    if (!isCredentialPdf(file)) throw new Error(copy.crew.pdfOnly);
+    if (file.size > 15 * 1024 * 1024) throw new Error(copy.crew.pdfTooLarge);
+    const form = new FormData();
+    form.append('module', 'crew');
+    form.append('entityId', workerId);
+    form.append('recordId', documentId);
+    form.append('purpose', 'document');
+    form.append('file', file);
+    await uploadFile('/files', token, form);
+  }
+
+  async function attachCrewDocumentFile(documentId: string, file: File) {
     if (!detail?.id) return;
-    const docId = editingCrewDocumentId;
-    const body = {
-      category: crewDocumentForm.category,
-      title: crewDocumentForm.title,
-      documentNumber: crewDocumentForm.documentNumber || null,
-      issuer: crewDocumentForm.issuer || null,
-      expiresOn: crewDocumentForm.expiresOn || null,
-      effectiveOn: crewDocumentForm.effectiveOn || null,
-      privateNote: crewDocumentForm.privateNote || null,
-      status: crewDocumentForm.status,
-    };
     setError('');
     setNotice('');
     try {
-      if (docId) {
-        await api(`/crew/documents/${docId}`, token, { method: 'PUT', body: JSON.stringify(body) });
-        setNotice(copy.saved);
-      } else {
-        await api(`/crew/${detail.id}/documents`, token, { method: 'POST', body: JSON.stringify(body) });
-        setNotice(copy.created);
-      }
-      setShowCrewDocumentForm(false);
-      setEditingCrewDocumentId(null);
-      setCrewDocumentForm(emptyCrewDocument());
+      await uploadCredentialPdf(String(detail.id), documentId, file);
+      setNotice(copy.saved);
       await openDetail(String(detail.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
@@ -506,11 +615,12 @@ export function Workspace({
 
   function startCreateCrewDocument(category: string) {
     setEditingCrewDocumentId(null);
-    setCrewDocumentForm(emptyCrewDocument(category));
+    setCrewDocumentForm(emptyCrewDocument(category || 'identity'));
     setShowCrewDocumentForm(true);
   }
 
   function startEditCrewDocument(row: Record<string, unknown>) {
+    const endorsements = parseCrewEndorsements(row.endorsements);
     setEditingCrewDocumentId(String(row.id));
     setCrewDocumentForm({
       category: String(row.category ?? 'other'),
@@ -521,28 +631,51 @@ export function Workspace({
       effectiveOn: String(row.effective_on ?? '').slice(0, 10),
       privateNote: String(row.private_note ?? ''),
       status: String(row.status ?? 'current'),
+      country: String(row.country ?? ''),
+      authority: String(row.authority ?? ''),
+      classification: String(row.classification ?? ''),
+      noExpiryReason: String(row.no_expiry_reason ?? ''),
+      endorsements: String(row.category) === 'license' && endorsements.length === 0 ? [{ model: '', dutyRole: '' }] : endorsements,
+      replacesId: String(row.replaces_id ?? ''),
+    });
+    setShowCrewDocumentForm(true);
+  }
+
+  function startRenewCrewDocument(row: Record<string, unknown>) {
+    const endorsements = parseCrewEndorsements(row.endorsements);
+    setEditingCrewDocumentId(null);
+    setCrewDocumentForm({
+      ...emptyCrewDocument(String(row.category ?? 'license')),
+      documentNumber: String(row.document_number ?? ''),
+      issuer: String(row.issuer ?? ''),
+      country: String(row.country ?? ''),
+      authority: String(row.authority ?? ''),
+      classification: String(row.classification ?? ''),
+      endorsements: String(row.category) === 'license' ? (endorsements.length ? endorsements : [{ model: '', dutyRole: '' }]) : [],
+      replacesId: String(row.id),
     });
     setShowCrewDocumentForm(true);
   }
 
   async function reloadCrew() {
     const [crew, assignments, flights] = await Promise.all([
-      api<Record<string, unknown>[]>('/crew', token),
+      apiItems('/crew', token),
       api<Record<string, unknown>[]>('/crew/assignments', token),
-      api<{ code: string; origin: string; destination: string; registration: string }[]>(
-        '/crew/assignable-flights',
-        token,
-      ),
+      canPublishRoster
+        ? api<{ code: string; origin: string; destination: string; registration: string }[]>(
+            '/crew/assignable-flights',
+            token,
+          )
+        : Promise.resolve([]),
     ]);
     setRows(crew);
     setScheduleRows(assignments);
     setAssignableFlights(flights);
+    setListEpoch((n) => n + 1);
   }
 
-  async function reloadAircraftFiles(aircraftId: string) {
-    setFileRows(
-      await api<Record<string, unknown>[]>(`/files?module=aircraft&entityId=${encodeURIComponent(aircraftId)}`, token),
-    );
+  async function reloadAircraftFiles(_aircraftId: string) {
+    setListEpoch((n) => n + 1);
   }
 
   async function openDetail(id: string) {
@@ -552,7 +685,7 @@ export function Workspace({
       const data = await api<Record<string, unknown>>(path, token);
       setDetail(data);
       if (view === 'aircraft') await reloadAircraftFiles(id);
-      else if (view === 'crew') setFileRows(Array.isArray(data.files) ? (data.files as Record<string, unknown>[]) : []);
+      else if (view === 'crew') setListEpoch((n) => n + 1);
     } catch (err) {
       setDetail(null);
       setFileRows([]);
@@ -572,18 +705,41 @@ export function Workspace({
       await uploadFile('/files', token, form);
       setNotice(copy.created);
       if (module === 'aircraft') await reloadAircraftFiles(String(detail.id));
-      else await openDetail(String(detail.id));
+      else setListEpoch((n) => n + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
     }
   }
 
-  async function uploadAircraftFile(file: File) {
-    return uploadModuleFile('aircraft', file);
-  }
-
   async function uploadCrewFile(file: File) {
     return uploadModuleFile('crew', file);
+  }
+
+  async function uploadCrewPhoto(file: File) {
+    if (!detail?.id) return;
+    const allowed = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    if (!allowed.has(file.type)) {
+      setError(copy.crew.photoType);
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError(copy.crew.photoTooLarge);
+      return;
+    }
+    setError('');
+    setNotice('');
+    const form = new FormData();
+    form.append('module', 'crew');
+    form.append('entityId', String(detail.id));
+    form.append('file', file);
+    try {
+      await uploadFile('/files', token, form);
+      setNotice(copy.crew.photoUpdated);
+      await openDetail(String(detail.id));
+      setListEpoch((n) => n + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed');
+    }
   }
 
   async function downloadStoredFile(id: string, name: string) {
@@ -611,24 +767,15 @@ export function Workspace({
     try {
       await api(`/files/${id}`, token, { method: 'DELETE' });
       setNotice(copy.deleted);
-      if (view === 'aircraft') await reloadAircraftFiles(String(detail.id));
-      else if (view === 'crew') await openDetail(String(detail.id));
+      setListEpoch((n) => n + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
     }
   }
 
   async function reloadOperations() {
-    const [services, expenses, payments, flights] = await Promise.all([
-      api<Record<string, unknown>[]>('/operations/services', token),
-      api<Record<string, unknown>[]>('/operations/expenses', token),
-      api<Record<string, unknown>[]>('/operations/payments', token),
-      api<Record<string, unknown>[]>('/flights', token),
-    ]);
-    setRows(services);
-    setExtra(expenses);
-    setMore(payments);
-    setLog(flights);
+    setLog(await apiItems('/flights', token));
+    setListEpoch((n) => n + 1);
   }
 
   async function saveOperation(path: string, body: Record<string, unknown>) {
@@ -662,39 +809,10 @@ export function Workspace({
     }
   }
 
-  async function reloadMaintenance() {
-    const [inspections, discrepancies, orders, reviews, fleet] = await Promise.all([
-      api<Record<string, unknown>[]>('/maintenance/inspections', token),
-      api<Record<string, unknown>[]>('/maintenance/discrepancies', token),
-      api<Record<string, unknown>[]>('/maintenance/work-orders', token),
-      api<Record<string, unknown>[]>('/maintenance/log-review', token),
-      api<Record<string, unknown>[]>('/aircraft', token),
-    ]);
-    setRows(inspections);
-    setExtra(discrepancies);
-    setMore(orders);
-    setLog(reviews);
-    setAircraftOptions(fleet);
-  }
-
-  async function saveMaintenance(path: string, body: Record<string, unknown>) {
-    setError('');
-    setNotice('');
-    try {
-      await api(path, token, { method: 'POST', body: JSON.stringify(body) });
-      setNotice(copy.created);
-      await reloadMaintenance();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-      return false;
-    }
-  }
-
   async function startCreateFlight() {
     setError('');
     try {
-      const aircraft = await api<Record<string, unknown>[]>('/aircraft', token);
+      const aircraft = await apiItems('/aircraft', token);
       setAircraftOptions(aircraft);
       setFlightForm(emptyFlight());
       setShowFlightForm(true);
@@ -715,7 +833,7 @@ export function Workspace({
       setShowFlightForm(false);
       setFlightForm(emptyFlight());
       setNotice(copy.created);
-      setRows(await api<Record<string, unknown>[]>('/flights', token));
+      setListEpoch((n) => n + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
     }
@@ -731,7 +849,7 @@ export function Workspace({
       await api(`/flights/${flightId}/legs`, token, { method: 'POST', body: JSON.stringify(body) });
       await openDetail(flightId);
       setNotice(copy.created);
-      setRows(await api<Record<string, unknown>[]>('/flights', token));
+      setListEpoch((n) => n + 1);
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
@@ -753,7 +871,7 @@ export function Workspace({
       await api(`/flights/legs/${legId}`, token, { method: 'DELETE' });
       if (detail?.id) await openDetail(String(detail.id));
       setNotice(copy.deleted);
-      setRows(await api<Record<string, unknown>[]>('/flights', token));
+      setListEpoch((n) => n + 1);
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
@@ -772,6 +890,9 @@ export function Workspace({
       notes: string;
       crewWorkerId: string;
       functionCode: string;
+      book: string;
+      nightMinutes: string;
+      instrumentMinutes: string;
     },
   ): Promise<boolean> {
     setError('');
@@ -786,6 +907,9 @@ export function Workspace({
           pilotName: form.pilotName,
           reviewStatus: form.reviewStatus,
           notes: form.notes,
+          book: form.book,
+          nightMinutes: Number(form.nightMinutes),
+          instrumentMinutes: Number(form.instrumentMinutes),
           crew: form.crewWorkerId
             ? [{ workerId: form.crewWorkerId, functionCode: form.functionCode, countsAsFlight: form.functionCode !== 'PAX' }]
             : [],
@@ -793,7 +917,7 @@ export function Workspace({
       });
       await openDetail(flightId);
       setNotice(copy.saved);
-      setRows(await api<Record<string, unknown>[]>('/flights', token));
+      setListEpoch((n) => n + 1);
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
@@ -801,124 +925,13 @@ export function Workspace({
     }
   }
 
-  async function reloadLibrary() {
-    const [docs, marks] = await Promise.all([
-      api<Record<string, unknown>[]>('/library/documents', token),
-      api<Record<string, unknown>[]>('/library/bookmarks', token),
-    ]);
-    setRows(docs);
-    setExtra(marks);
-  }
-
-  async function createLibraryDocument(body: Record<string, unknown>, file: File | null) {
+  async function writeTraining(path: string, body: Record<string, unknown>, method = 'POST'): Promise<boolean> {
     setNotice('');
     setError('');
     try {
-      const saved = await api<{ id: string }>('/library/documents', token, { method: 'POST', body: JSON.stringify(body) });
-      if (file && saved?.id) {
-        const form = new FormData();
-        form.append('module', 'library');
-        form.append('entityId', saved.id);
-        form.append('file', file);
-        await uploadFile('/files', token, form);
-      }
-      setNotice(copy.created);
-      await reloadLibrary();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-      return false;
-    }
-  }
-
-  async function createLibraryBookmark(body: Record<string, unknown>) {
-    setNotice('');
-    setError('');
-    try {
-      await api('/library/bookmarks', token, { method: 'POST', body: JSON.stringify(body) });
+      await api(path, token, { method, body: JSON.stringify(body) });
       setNotice(copy.saved);
-      await reloadLibrary();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-      return false;
-    }
-  }
-
-  async function openLibraryDocument(id: string) {
-    setError('');
-    try {
-      setFileRows(await api<Record<string, unknown>[]>(`/files?module=library&entityId=${encodeURIComponent(id)}`, token));
-    } catch (err) {
-      setFileRows([]);
-      setError(err instanceof Error ? err.message : 'Request failed');
-    }
-  }
-
-  async function openLibraryOriginal(fileId: string, name: string) {
-    setError('');
-    try {
-      const { url } = await fetchStoredFileBlob(fileId, token);
-      const opened = window.open(url, '_blank', 'noopener');
-      if (!opened) await downloadAuthorized(`/files/${fileId}/download`, token, name);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-    }
-  }
-
-  async function reloadMeetings() {
-    setRows(await api<Record<string, unknown>[]>('/communication/meetings', token));
-  }
-
-  async function createMeeting(body: Record<string, unknown>) {
-    setNotice('');
-    setError('');
-    try {
-      await api('/communication/meetings', token, { method: 'POST', body: JSON.stringify(body) });
-      setNotice(copy.created);
-      await reloadMeetings();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-      return false;
-    }
-  }
-
-  async function saveMinutes(id: string, body: Record<string, unknown>) {
-    setNotice('');
-    setError('');
-    try {
-      await api(`/communication/meetings/${id}/minutes`, token, { method: 'PUT', body: JSON.stringify(body) });
-      setNotice(copy.saved);
-      await reloadMeetings();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-      return false;
-    }
-  }
-
-  async function sendReport(body: { title: string; narrative: string; anonymous: boolean; severity: string }): Promise<boolean> {
-    setNotice('');
-    setError('');
-    try {
-      await api('/sms/reports', token, { method: 'POST', body: JSON.stringify(body) });
-      setNotice(copy.sms.sent);
-      if (canReadSms) setRows(await api('/sms/reports', token));
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-      return false;
-    }
-  }
-
-  async function updateSmsStatus(id: string, status: string) {
-    setNotice('');
-    setError('');
-    try {
-      await api(`/sms/reports/${id}/status`, token, { method: 'PUT', body: JSON.stringify({ status }) });
-      setNotice(copy.saved);
-      setRows(await api('/sms/reports', token));
+      setListEpoch((n) => n + 1);
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
@@ -933,8 +946,14 @@ export function Workspace({
     const body =
       workerFocus === 'license'
         ? { licenseNumber: form.licenseNumber || null, licenseExpires: form.licenseExpires || null }
-        : workerFocus === 'medical'
+        :       workerFocus === 'medical'
           ? { medicalExpires: form.medicalExpires || null }
+          : workerFocus === 'uniform'
+            ? {
+                uniformShirt: form.uniformShirt,
+                uniformPants: form.uniformPants,
+                uniformShoes: form.uniformShoes,
+              }
           : {
               employeeCode: form.employeeCode,
               fullName: form.fullName,
@@ -965,16 +984,24 @@ export function Workspace({
     const startMs = new Date(payload.startsAt).getTime();
     const endMs = new Date(payload.endsAt).getTime();
     return {
-      ok: !Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs,
+      ok: !Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs && payload.title.trim().length >= 2,
       body: {
         activity: payload.activity,
-        startsAt: new Date(payload.startsAt).toISOString(),
-        endsAt: new Date(payload.endsAt).toISOString(),
+        startsAt: payload.startsAt,
+        endsAt: payload.endsAt,
         notes: payload.notes,
+        title: payload.title.trim(),
+        zone: payload.zone,
+        location: payload.location,
+        reference: payload.reference,
+        dutyFunction: payload.dutyFunction,
+        scheduleStatus: payload.scheduleStatus,
+        changeReason: payload.changeReason,
         flightCode: payload.flightCode,
         origin: payload.origin,
         destination: payload.destination,
         aircraftRegistration: payload.aircraftRegistration,
+        workerId: payload.workerIds[0],
       },
     };
   }
@@ -1032,6 +1059,7 @@ export function Workspace({
     const starts = String(row.starts_at ?? '');
     const ends = String(row.ends_at ?? '');
     if (dayKeyLocal(starts) === dayKey) return;
+    if (dayKey < operationalDayKey()) return;
     const shifted = shiftAssignmentToDay(starts, ends, dayKey);
     if (!shifted) return;
     await updateAssignment(id, {
@@ -1040,6 +1068,13 @@ export function Workspace({
       startsAt: shifted.startsAt,
       endsAt: shifted.endsAt,
       notes: String(row.notes ?? ''),
+      title: String(row.title ?? row.activity ?? 'Duty'),
+      zone: row.zone === 'UTC' ? 'UTC' : 'America/Caracas',
+      location: String(row.location ?? ''),
+      reference: String(row.reference ?? ''),
+      dutyFunction: String(row.duty_function ?? ''),
+      scheduleStatus: row.schedule_status === 'cancelled' ? 'cancelled' : 'draft',
+      changeReason: String(row.change_reason ?? ''),
       flightCode: row.flight_code ? String(row.flight_code) : null,
       origin: row.origin ? String(row.origin) : null,
       destination: row.destination ? String(row.destination) : null,
@@ -1060,15 +1095,18 @@ export function Workspace({
     }
   }
 
-  async function publishAssignment(assignmentId: string) {
+  async function publishAssignment(assignmentId: string): Promise<'published' | 'already' | 'applied' | 'failed'> {
     setError('');
     try {
-      await api(`/crew/assignments/${assignmentId}/publish`, token, { method: 'POST' });
-      setNotice(copy.saved);
+      const saved = await api<{ changed?: boolean; appliedChange?: boolean }>(`/crew/assignments/${assignmentId}/publish`, token, { method: 'POST' });
       setScheduleRows(await api('/crew/assignments', token));
       if (detail?.id) await openDetail(String(detail.id));
+      if (saved.appliedChange) return 'applied';
+      if (saved.changed) return 'published';
+      return 'already';
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
+      return 'failed';
     }
   }
 
@@ -1124,18 +1162,95 @@ export function Workspace({
     }
   }
 
-  async function addPreviousExperience(origin: string, minutes: string, asOf: string) {
-    if (!detail?.id) return;
+  function standbyPayload(from: string, to: string, place: string, people: string[]) {
+    return { from, to, place, people, shifts: standbyShifts(people.length) };
+  }
+
+  async function previewStandbyRotation(from: string, to: string, place: string, people: string[]) {
+    setError('');
+    try {
+      const data = await api<{ slots: StandbySlotPreview[] }>('/crew/standby-rotation', token, {
+        method: 'POST',
+        body: JSON.stringify({ ...standbyPayload(from, to, place, people), preview: true }),
+      });
+      return data.slots ?? [];
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed');
+      throw err;
+    }
+  }
+
+  async function draftStandbyRotation(from: string, to: string, place: string, people: string[], acknowledgeConflicts: boolean) {
+    setError('');
+    try {
+      await api('/crew/standby-rotation', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...standbyPayload(from, to, place, people),
+          batchId: crypto.randomUUID(),
+          acknowledgeConflicts,
+        }),
+      });
+      setNotice(copy.saved);
+      await reloadCrew();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed');
+      throw err;
+    }
+  }
+
+  async function previewFlightTeam(body: FlightTeamBody) {
+    setError('');
+    try {
+      const data = await api<{ overlaps: DutyOverlap[] }>('/crew/flight-teams', token, {
+        method: 'POST',
+        body: JSON.stringify({ ...body, preview: true }),
+      });
+      return data.overlaps ?? [];
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed');
+      throw err;
+    }
+  }
+
+  async function saveFlightTeam(body: FlightTeamBody, acknowledgeConflicts: boolean) {
+    setError('');
+    try {
+      await api('/crew/flight-teams', token, {
+        method: 'POST',
+        body: JSON.stringify({ ...body, acknowledgeConflicts }),
+      });
+      setNotice(copy.saved);
+      await reloadCrew();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed');
+      return false;
+    }
+  }
+
+  async function addPreviousExperience(origin: string, minutes: string, asOf: string, category: string, night: string, instrument: string) {
+    if (!detail?.id) return false;
     setError('');
     try {
       await api(`/crew/${String(detail.id)}/previous-experience`, token, {
         method: 'POST',
-        body: JSON.stringify({ origin, flightMinutes: Number(minutes), asOf: asOf || undefined }),
+        body: JSON.stringify({
+          origin,
+          flightMinutes: Number(minutes),
+          asOf: asOf || undefined,
+          category,
+          nightMinutes: Math.round(Number(night || 0) * 60),
+          instrumentMinutes: Math.round(Number(instrument || 0) * 60),
+        }),
       });
       setNotice(copy.saved);
       await openDetail(String(detail.id));
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
+      const message = err instanceof Error ? err.message : 'Request failed';
+      setError(message === 'Previous experience cannot be dated in the future' ? copy.crew.previousFuture : message);
+      return false;
     }
   }
 
@@ -1158,14 +1273,17 @@ export function Workspace({
     setForm({
       employeeCode: String(row.employee_code ?? ''),
       fullName: String(row.full_name ?? ''),
-      position: String(row.position ?? ''),
-      base: String(row.base ?? ''),
+      position: blankCrewField(row.position),
+      base: blankCrewField(row.base),
       team: String(row.team ?? 'operations'),
       email: String(row.email ?? ''),
       status: String(row.status ?? 'active'),
       licenseNumber: String(row.license_number ?? ''),
       licenseExpires: String(row.license_expires ?? '').slice(0, 10),
       medicalExpires: String(row.medical_expires ?? '').slice(0, 10),
+      uniformShirt: String(row.uniform_shirt ?? ''),
+      uniformPants: String(row.uniform_pants ?? ''),
+      uniformShoes: String(row.uniform_shoes ?? ''),
     });
     setShowForm(true);
   }
@@ -1192,25 +1310,29 @@ export function Workspace({
               type="button"
               className={id === view ? 'side-link on' : 'side-link'}
               aria-current={id === view ? 'page' : undefined}
-              onClick={() => setView(id)}
+              onClick={() => {
+                if (id !== 'settings') setUserReturn(null);
+                setView(id);
+              }}
             >
               <NavIcon id={id} />
               <span>{copy.modules[id]}</span>
             </button>
           ))}
         </nav>
-        {canSettings ? (
-          <div className="sidebar-foot">
-            <button
-              type="button"
-              className={view === 'settings' ? 'side-link on' : 'side-link'}
-              onClick={() => setView('settings')}
-            >
-              <NavIcon id="settings" />
-              <span>{copy.modules.settings}</span>
-            </button>
-          </div>
-        ) : null}
+        <div className="sidebar-foot">
+          <button
+            type="button"
+            className={view === 'settings' ? 'side-link on' : 'side-link'}
+            onClick={() => {
+              setUserReturn(null);
+              setView('settings');
+            }}
+          >
+            <NavIcon id="settings" />
+            <span>{copy.modules.settings}</span>
+          </button>
+        </div>
       </aside>
 
       <div className="main-pane">
@@ -1220,17 +1342,13 @@ export function Workspace({
           </div>
           <div className="main-tools">
             <time dateTime={new Date().toISOString()}>{clock}</time>
-            <select
-              value={locale}
-              aria-label={copy.language}
-              onChange={(event) => {
-                const next = event.target.value;
-                if (next === 'en' || next === 'es') onLocaleChange(next);
-              }}
-            >
-              <option value="en">{copy.english}</option>
-              <option value="es">{copy.spanish}</option>
-            </select>
+            <LocaleFlagMenu
+              locale={locale}
+              label={copy.language}
+              english={copy.english}
+              spanish={copy.spanish}
+              onChange={onLocaleChange}
+            />
             <div className="account-menu" ref={accountRef}>
               <button
                 type="button"
@@ -1267,34 +1385,29 @@ export function Workspace({
         </header>
 
         <main className={`main-content ${view === 'home' ? 'is-home' : 'is-module'}`}>
-          {view !== 'home' && view !== 'crew' && view !== 'settings' ? (
-            <p className="meta">
-              {hostname} · {tenant.database ?? tenant.slug}
-            </p>
-          ) : null}
           {modules.length === 0 ? <p className="status">{copy.reloadSession}</p> : null}
-          {loading ? <p className="status">{copy.loading}</p> : null}
+          {loading && view !== 'home' ? <p className="status">{copy.loading}</p> : null}
           {error ? (
             <p className="error" role="alert">
-              {error}
+              {error === 'Manual filing evidence is required once the plan is presented or accepted'
+                ? copy.flightsForm.evidenceRequired
+                : error}
             </p>
           ) : null}
           {notice ? <p role="status">{notice}</p> : null}
 
-          {view === 'home' && home ? (
-            <HomePage
-              data={home}
-              locale={locale}
-              brandingName={branding?.displayName}
-              onOpenModule={(id) => setView(id)}
-            />
+          {view === 'home' ? (
+            <HomePage locale={locale} token={token} brandingName={branding?.displayName} onOpenModule={(id) => setView(id)} />
           ) : null}
 
           {view === 'crew' ? (
             <CrewPage
               locale={locale}
+              token={token}
+              reloadToken={listEpoch}
               rows={listRows}
               scheduleRows={scheduleRows}
+              rosterPublish={canPublishRoster}
               detail={detail}
               form={form}
               showForm={showForm}
@@ -1302,14 +1415,19 @@ export function Workspace({
               onSelect={openDetail}
               onFormChange={setForm}
               onShowForm={setShowForm}
-              onStartCreate={() => {
-                setEditingId(null);
-                setWorkerFocus('identity');
-                setForm(emptyWorker());
-                setShowForm(true);
-              }}
+              onStartCreate={canSettings ? () => beginAddUser('crew') : undefined}
+              createdPersonId={createdPersonId}
               workerFocus={workerFocus}
               onStartEdit={startEdit}
+              onStartEditUser={
+                canSettings
+                  ? (row) => {
+                      const email = String(row.email ?? '').trim();
+                      if (!email) return;
+                      beginEditUser('crew', String(row.id), email);
+                    }
+                  : undefined
+              }
               onSubmit={submitCrew}
               onDelete={softDeleteCrew}
               onCreateAssignment={submitAssignment}
@@ -1323,6 +1441,10 @@ export function Workspace({
               onReviewDocument={reviewCrewDocument}
               onExportPdf={exportCrewPdf}
               onAddPrevious={addPreviousExperience}
+              onPreviewRotation={previewStandbyRotation}
+              onDraftRotation={draftStandbyRotation}
+              onPreviewFlightTeam={previewFlightTeam}
+              onSaveFlightTeam={saveFlightTeam}
               crewDocumentForm={crewDocumentForm}
               showCrewDocumentForm={showCrewDocumentForm}
               editingCrewDocumentId={editingCrewDocumentId}
@@ -1330,10 +1452,12 @@ export function Workspace({
               onShowCrewDocumentForm={setShowCrewDocumentForm}
               onStartCreateCrewDocument={startCreateCrewDocument}
               onStartEditCrewDocument={startEditCrewDocument}
+              onStartRenewCrewDocument={startRenewCrewDocument}
               onSubmitCrewDocument={submitCrewDocument}
               onDeleteCrewDocument={deleteCrewDocument}
-              fileRows={fileRows}
               onUploadFile={uploadCrewFile}
+              onAttachDocumentFile={attachCrewDocumentFile}
+              onUploadPhoto={uploadCrewPhoto}
               onDownloadFile={downloadStoredFile}
               onPreviewFile={openFilePreview}
               onDeleteFile={deleteStoredFile}
@@ -1343,36 +1467,19 @@ export function Workspace({
           {view === 'aircraft' ? (
             <AircraftPage
               locale={locale}
+              token={token}
+              reloadToken={listEpoch}
               rows={listRows}
+              canWrite={canWriteAircraft}
               detail={detail}
-              aircraftForm={aircraftForm}
-              showAircraftForm={showAircraftForm}
-              editingAircraftId={editingAircraftId}
-              onAircraftFormChange={setAircraftForm}
-              onShowAircraftForm={setShowAircraftForm}
-              onStartCreateAircraft={() => {
-                setEditingAircraftId(null);
-                setAircraftForm(emptyAircraft());
-                setShowAircraftForm(true);
-              }}
-              onStartEditAircraft={startEditAircraft}
-              onSubmitAircraft={submitAircraft}
-              documentForm={documentForm}
-              showDocumentForm={showDocumentForm}
-              editingDocumentId={editingDocumentId}
               onSelect={openDetail}
-              onDocumentFormChange={setDocumentForm}
-              onShowDocumentForm={setShowDocumentForm}
-              onStartCreateDocument={() => {
-                setEditingDocumentId(null);
-                setDocumentForm(emptyDocument());
-                setShowDocumentForm(true);
+              onRefresh={(id) => {
+                setListEpoch((n) => n + 1);
+                void apiItems('/aircraft', token).then(setRows);
+                if (id) void openDetail(id);
               }}
-              onStartEditDocument={startEditDocument}
-              onSubmitDocument={submitAircraftDocument}
-              onDeleteDocument={deleteAircraftDocument}
-              fileRows={fileRows}
-              onUploadFile={uploadAircraftFile}
+              onNotice={setNotice}
+              onError={setError}
               onDownloadFile={downloadStoredFile}
               onPreviewFile={openFilePreview}
               onDeleteFile={deleteStoredFile}
@@ -1382,7 +1489,9 @@ export function Workspace({
           {view === 'flights' ? (
             <FlightsPage
               locale={locale}
-              rows={listRows}
+              token={token}
+              reloadToken={listEpoch}
+              flightsAccess={flightsAccess}
               detail={detail}
               aircraftOptions={aircraftOptions}
               flightForm={flightForm}
@@ -1397,74 +1506,95 @@ export function Workspace({
               onDeleteLeg={deleteFlightLeg}
               onSaveFlightLog={saveFlightLog}
               crewOptions={crewOptions}
+              onNotice={setNotice}
+              onError={setError}
             />
           ) : null}
 
           {view === 'operations' ? (
             <OperationsPage
               locale={locale}
+              token={token}
+              reloadToken={listEpoch}
               actorEmail={user.email}
-              services={listRows}
-              expenses={extra}
-              payments={more}
               flights={log}
-              onCreateService={(body) => saveOperation('/operations/services', body)}
-              onCreateExpense={(body) => saveOperation('/operations/expenses', body)}
-              onApproveExpense={approveExpense}
-              onCreatePayment={(body) => saveOperation('/operations/payments', body)}
+              onNotice={setNotice}
+              onError={setError}
             />
           ) : null}
 
           {view === 'maintenance' ? (
             <MaintenancePage
               locale={locale}
-              inspections={listRows}
-              discrepancies={extra}
-              orders={more}
-              logReviews={log}
+              token={token}
+              reloadToken={listEpoch}
               aircraft={aircraftOptions}
-              onCreateInspection={(body) => saveMaintenance('/maintenance/inspections', body)}
-              onCreateDiscrepancy={(body) => saveMaintenance('/maintenance/discrepancies', body)}
-              onCreateOrder={(body) => saveMaintenance('/maintenance/work-orders', body)}
+              onNotice={setNotice}
+              onError={setError}
             />
           ) : null}
 
           {view === 'sms' ? (
-            <SmsPage locale={locale} rows={listRows} canRead={canReadSms} onSubmit={sendReport} onStatus={updateSmsStatus} />
+            <SmsPage locale={locale} token={token} reloadToken={listEpoch} canRead={canReadSms} onNotice={setNotice} onError={setError} />
           ) : null}
 
           {view === 'communication' ? (
-            <CommunicationPage locale={locale} rows={listRows} onCreate={createMeeting} onMinutes={saveMinutes} />
+            <CommunicationPage
+              locale={locale}
+              token={token}
+              reloadToken={listEpoch}
+              actorEmail={user.email}
+              onNotice={setNotice}
+              onError={setError}
+            />
+          ) : null}
+
+          {view === 'training' ? (
+            <TrainingPage
+              locale={locale}
+              token={token}
+              reloadToken={listEpoch}
+              canWrite={canWriteTraining}
+              onWrite={writeTraining}
+            />
           ) : null}
 
           {view === 'library' ? (
             <LibraryPage
               locale={locale}
-              isAdmin={user.profile === 'admin'}
-              rows={listRows}
-              bookmarks={extra}
-              files={fileRows}
-              onCreate={createLibraryDocument}
-              onBookmark={createLibraryBookmark}
-              onOpen={openLibraryDocument}
-              onOpenOriginal={openLibraryOriginal}
+              token={token}
+              reloadToken={listEpoch}
+              isAdmin={roles.includes('admin')}
+              onNotice={setNotice}
+              onError={setError}
             />
           ) : null}
 
           {view === 'settings' ? (
             <SettingsPage
               locale={locale}
-              users={listRows}
+              token={token}
+              reloadToken={listEpoch}
+              isAdmin={canSettings}
               profiles={settingsProfiles}
               branding={branding}
               company={companySettings}
               tenantName={tenant.name}
+              presentation={presentation}
+              onLocaleChange={onLocaleChange}
+              onSavePresentation={savePresentation}
               onSaveCompany={saveCompany}
-              onSaveUserProfile={saveUserProfile}
+              onCreateUser={createUser}
+              onUpdateUser={updateUser}
+              userArrival={userReturn != null}
+              openEditEmail={userEditEmail}
+              arrivalListings={userReturn === 'training' ? ['training'] : ['crew']}
+              createError={error}
+              onCancelUserCreate={cancelUserCreate}
             />
           ) : null}
 
-          {detail && view !== 'crew' && view !== 'aircraft' && view !== 'flights' ? (
+          {detail && view !== 'crew' && view !== 'aircraft' && view !== 'flights' && view !== 'settings' ? (
             <DetailPanel data={detail} locale={locale} />
           ) : null}
         </main>
@@ -1486,15 +1616,21 @@ export function Workspace({
   );
 }
 
-function formatClock(date: Date, locale: Locale) {
-  const fmt = new Intl.DateTimeFormat(locale === 'es' ? 'es-VE' : 'en-US', {
+function blankCrewField(value: unknown) {
+  const text = String(value ?? '').trim();
+  return text === '—' || text === '-' ? '' : text;
+}
+
+function formatClock(date: Date, locale: Locale, presentation: PresentationPrefs) {
+  const fmt = new Intl.DateTimeFormat(presentation.dateFormat === 'MDY' ? 'en-US' : 'es-VE', {
     weekday: 'short',
     month: 'short',
     day: '2-digit',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hour12: presentation.clock === '12',
+    timeZone: presentation.zone,
     timeZoneName: 'short',
   });
   return fmt.format(date);

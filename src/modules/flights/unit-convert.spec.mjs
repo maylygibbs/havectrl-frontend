@@ -17,5 +17,13 @@ assert.equal(value('volume', '1', 'Imperial gal', 'L'), '4.54609');
 assert.equal(convertUnit('time', '01:60', 'HH:MM', 'h').ok, false);
 assert.equal(convertUnit('temperature', '-1', 'K', '°C').ok, false);
 assert.equal(convertUnit('length', '', 'NM', 'km').reason, 'empty');
+assert.equal(value('verticalSpeed', '60', 'm/min', 'm/s'), '1');
+assert.equal(value('fuel', '1', 'US gal', 'L'), '3.785411784');
+const estimated = convertUnit('fuel', '1', 'L', 'kg', 'Jet A-1');
+assert.equal(estimated.ok, true);
+assert.equal(estimated.estimated, true);
+assert.equal(estimated.text, '0.8');
+assert.equal(convertUnit('flow', '1', 'L/h', 'kg/h').reason, 'unit');
+assert.equal(value('flow', '1', 'kg/h', 'lb/h'), '2.204622622');
 
 console.log('unit-convert.spec.mjs ok');

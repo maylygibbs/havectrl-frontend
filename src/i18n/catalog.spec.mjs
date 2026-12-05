@@ -10,6 +10,7 @@ const requiredTabs = [
   'opsOverview',
   'mxOverview',
   'commMeetings',
+  'trainingOverview',
   'settingsGeneral',
 ];
 
@@ -23,6 +24,7 @@ const requiredModules = [
   'sms',
   'communication',
   'library',
+  'training',
   'settings',
 ];
 
@@ -44,8 +46,8 @@ for (const key of requiredModules) {
 }
 
 assert.match(src, /moduleSubs:/);
-assert.match(src, /Plan\. File\. Track/);
-assert.match(src, /Planifica\. Presenta/);
+assert.match(src, /ICAO and INAC flight plan/);
+assert.match(src, /Plan de vuelo OACI e INAC/);
 assert.match(src, /tableSearch:/);
 assert.match(src, /Search this list/);
 assert.match(src, /Buscar en esta lista/);

@@ -114,7 +114,7 @@ function columnsOf(rows: unknown[]) {
 }
 
 export function cellText(value: unknown) {
-  if (value == null || value === '') return '�';
+  if (value == null || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'yes' : 'no';
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);

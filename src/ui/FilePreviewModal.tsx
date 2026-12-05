@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchStoredFileBlob } from '../api';
 import { Locale, t } from '../i18n/catalog';
+import { DownloadIcon } from './icons';
 import { Modal } from './Modal';
 import { previewKind } from './file-preview';
 
@@ -95,11 +96,12 @@ export function FilePreviewModal({
         <p className="status">{copy.files.previewUnsupported}</p>
       ) : null}
       <div className="actions file-preview-actions">
-        <button type="button" onClick={onDownload}>
-          {copy.files.download}
-        </button>
         <button type="button" className="ghost" onClick={onClose}>
           {copy.cancel}
+        </button>
+        <button type="button" onClick={onDownload}>
+          <DownloadIcon />
+          {copy.files.download}
         </button>
       </div>
     </Modal>

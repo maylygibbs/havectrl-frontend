@@ -53,9 +53,9 @@ export function ModuleTabs({
   );
 }
 
-export function StatusPill({ status }: { status: string }) {
+export function StatusPill({ status, label }: { status: string; label?: string }) {
   const tone = toneOf(status);
-  return <span className={`pill pill-${tone}`}>{status.replaceAll('_', ' ')}</span>;
+  return <span className={`pill pill-${tone}`}>{label ?? status.replaceAll('_', ' ')}</span>;
 }
 
 function toneOf(status: string) {
@@ -63,7 +63,7 @@ function toneOf(status: string) {
   if (['active', 'arrived', 'on_time', 'valid', 'closed', 'confirmed', 'available', 'in_service', 'ok'].some((x) => s.includes(x))) {
     return 'ok';
   }
-  if (['boarding', 'assigned', 'requested', 'in_progress', 'planned', 'info'].some((x) => s.includes(x))) {
+  if (['boarding', 'assigned', 'requested', 'in_progress', 'planned', 'scheduled', 'info'].some((x) => s.includes(x))) {
     return 'info';
   }
   if (['deferred', 'due', 'warn', 'pending', 'open', 'leave'].some((x) => s.includes(x))) {
